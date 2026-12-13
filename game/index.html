@@ -126,7 +126,9 @@ const G = {
   floaters: [],           // {x,y,text,color,born,still}
   shotLines: [],          // {x1,y1,x2,y2,born,still}
   flashes: [],            // {x,y,born}
-  deaths: [],             // {x,y,code,side}
+  deaths: [],             // {x,y,code,name,side} — fresh deaths only, cleared each new turn
+  turnComplete: false,    // staged end-of-turn tableaux: chip reads END OF TURN n
+  lastAttack: '',         // combat-preview line: the most recent attack calculation
   enemyQueue: [],         // pending AI steps
   enemyTimer: 0,
   hover: null,
@@ -169,6 +171,8 @@ function loadMap(index, keepScore) {
   G.selectedId = null;
   G.selMode = 'move';
   G.floaters = []; G.shotLines = []; G.flashes = []; G.deaths = [];
+  G.turnComplete = false;
+  G.lastAttack = '';
   G.enemyQueue = [];
   G.resultNote = '';
   if (!keepScore) G.score = 0;
@@ -289,29 +293,51 @@ function canAttackFrom(attacker, ax, ay, defender) {
   return true;
 }
 
-/* Post-reduction damage of attacker (standing at ax,ay) hitting defender. */
-function computeDamage(attacker, ax, ay, defender) {
+/* Post-reduction damage of attacker (standing at ax,ay) hitting defender,
+   with a human-readable breakdown for the combat-preview line. */
+function damageBreakdown(attacker, ax, ay, defender) {
   const d = TYPES[attacker.type];
   const dist = manhattan(ax, ay, defender.x, defender.y);
   const ranged = dist >= 2;
   const defTerrain = terrainAt(defender.x, defender.y);
   let dmg = d.dmg;
-  if (attacker.type === 'stalker' && !attacker.hasAttackedEver) dmg += 6;
-  if (attacker.type === 'ravager' && defTerrain === 'H') dmg += 4;
+  const parts = [`${d.dmg}`];
+  if (attacker.type === 'stalker' && !attacker.hasAttackedEver) { dmg += 6; parts.push('+6 ambush'); }
+  if (attacker.type === 'ravager' && defTerrain === 'H') { dmg += 4; parts.push('+4 vs high'); }
   if (ranged) {
-    if (terrainAt(ax, ay) === 'H') dmg += 2;
-    if (defTerrain === 'F') dmg -= 3;
-    if (crossesWater(ax, ay, defender.x, defender.y)) dmg -= 2;
+    if (terrainAt(ax, ay) === 'H') { dmg += 2; parts.push('+2 high'); }
+    if (defTerrain === 'F') { dmg -= 3; parts.push('-3 forest'); }
+    if (crossesWater(ax, ay, defender.x, defender.y)) { dmg -= 2; parts.push('-2 water'); }
   } else if (defTerrain === 'H') {
-    dmg -= 2;
+    dmg -= 2; parts.push('-2 high');
   }
-  if (defender.type === 'bulwark' && defTerrain === 'H') dmg -= 2;
+  if (defender.type === 'bulwark' && defTerrain === 'H') { dmg -= 2; parts.push('-2 bulwark'); }
   if (defender.side === 'line' && defender.type !== 'sentinel') {
     const guarded = G.units.some(u => u.alive && u.type === 'sentinel' &&
       manhattan(u.x, u.y, defender.x, defender.y) === 1);
-    if (guarded) dmg -= 5;
+    if (guarded) { dmg -= 5; parts.push('-5 aura'); }
   }
-  return Math.max(1, dmg);
+  const final = Math.max(1, dmg);
+  return { dmg: final, note: parts.length > 1 ? parts.join('') : '' };
+}
+
+function computeDamage(attacker, ax, ay, defender) {
+  return damageBreakdown(attacker, ax, ay, defender).dmg;
+}
+
+/* Live combat preview for the selected unit: its best shot right now. */
+function previewText() {
+  const sel = G.selectedId ? byId(G.selectedId) : null;
+  if (sel && sel.alive && sel.side === 'line' && !sel.attacked && G.phase === 'player' && !G.turnComplete) {
+    const foes = attackableEnemies(sel, sel.x, sel.y)
+      .sort((a, b) => a.hp - b.hp || readingOrder(a, b));
+    if (foes.length) {
+      const foe = foes[0];
+      const b = damageBreakdown(sel, sel.x, sel.y, foe);
+      return `Preview vs ${TYPES[foe.type].name}: -${b.dmg}${b.note ? ` (${b.note})` : ''}`;
+    }
+  }
+  return G.lastAttack || 'Preview: no enemy in range';
 }
 
 function attackableEnemies(unit, ax, ay) {
@@ -344,6 +370,8 @@ function moveUnit(unit, tx, ty, budget) {
   const path = pathTo(unit, tx, ty, budget);
   if (!path || path.length < 2) return false;
   unit.x = tx; unit.y = ty;
+  /* a death marker never survives under a unit that reoccupies its tile */
+  G.deaths = G.deaths.filter(d => !(d.x === tx && d.y === ty));
   unit.moved = true;
   unit.path = path.slice(1);
   sfx('step');
@@ -351,26 +379,31 @@ function moveUnit(unit, tx, ty, budget) {
 }
 
 function applyAttack(attacker, defender) {
-  const dmg = computeDamage(attacker, attacker.x, attacker.y, defender);
+  const breakdown = damageBreakdown(attacker, attacker.x, attacker.y, defender);
+  const dmg = breakdown.dmg;
   const dist = manhattan(attacker.x, attacker.y, defender.x, defender.y);
   if (dist >= 2) spawnLine(attacker.x, attacker.y, defender.x, defender.y, false);
   G.flashes.push({ x: defender.x, y: defender.y, born: G.time });
+  const hpBefore = defender.hp;
   defender.hp = Math.max(0, defender.hp - dmg);
   attacker.attacked = true;
   attacker.hasAttackedEver = true;
   const aName = TYPES[attacker.type].name, dName = TYPES[defender.type].name;
-  let line = `${aName} ${TYPES[attacker.type].verb} ${dName} -${dmg}`;
-  if (attacker.side === 'line') G.score += dmg;
+  let line = `${aName} ${TYPES[attacker.type].verb} ${dName} -${dmg} (${hpBefore}→${defender.hp})`;
+  G.lastAttack = `Last attack: ${aName} → ${dName} -${dmg} (${breakdown.note || `${hpBefore}→${defender.hp}`})`;
+  let gain = 0;
+  if (attacker.side === 'line') { G.score += dmg; gain += dmg; }
   spawnFloater(defender.x, defender.y, '-' + dmg, attacker.side === 'line' ? '#fde047' : '#fb7185', false);
   sfx(defender.hp <= 0 ? 'death' : 'hit');
   if (defender.hp <= 0) {
     defender.alive = false;
-    G.deaths.push({ x: defender.x, y: defender.y, code: TYPES[defender.type].code, side: defender.side });
+    G.deaths.push({ x: defender.x, y: defender.y, code: TYPES[defender.type].code, name: dName.toUpperCase(), side: defender.side });
     line += ` · ${dName} falls`;
-    if (attacker.side === 'line') G.score += 100;
+    if (attacker.side === 'line') { G.score += 100; gain += 100; }
     if (G.selectedId === defender.id) G.selectedId = null;
   }
   addLog(line);
+  if (gain > 0) addLog(`Score +${gain} → ${G.score}`);
   checkBattleEnd();
   return dmg;
 }
@@ -536,6 +569,7 @@ function finishEnemyPhase() {
   if (G.turn >= MAX_TURN) return loseMap('Turn 15 ends with the Breach unbroken.');
   G.turn += 1;
   G.phase = 'player';
+  G.deaths = [];   // death markers show only the turn they happened
   for (const u of G.units) { u.acted = false; u.moved = false; u.attacked = false; }
   addLog(`Turn ${G.turn} — the Line to move.`);
 }
@@ -582,6 +616,7 @@ const COL = {
 const buttons = [];
 
 function tileCenter(x, y) { return { cx: BX + x * TILE + TILE / 2, cy: BY + y * TILE + TILE / 2 }; }
+function hpColor(frac) { return `hsl(${Math.round(frac * 115)}, 82%, 55%)`; }
 function rr(x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -603,7 +638,7 @@ function drawTerrainTile(x, y) {
   const px = BX + x * TILE, py = BY + y * TILE;
   const t = terrainAt(x, y);
   const checker = (x + y) % 2 === 0;
-  if (t === 'F') ctx.fillStyle = '#14532d';
+  if (t === 'F') ctx.fillStyle = checker ? '#166534' : '#14532d';
   else if (t === 'W') ctx.fillStyle = '#1e40af';
   else if (t === 'H') ctx.fillStyle = checker ? '#92700c' : '#a37d10';
   else if (t === '#') ctx.fillStyle = '#44403c';
@@ -611,14 +646,21 @@ function drawTerrainTile(x, y) {
   ctx.fillRect(px, py, TILE, TILE);
 
   if (t === 'F') {
-    for (const [ox, oy, s] of [[30, 34, 1], [62, 30, 0.8], [48, 58, 1.1]]) {
+    /* pines hug the tile corners so the centre stays clear for the unit */
+    for (const [ox, oy, s] of [[16, 22, 0.9], [80, 20, 0.75], [18, 76, 0.8], [79, 77, 0.95]]) {
       ctx.fillStyle = '#713f12';
-      ctx.fillRect(px + ox - 2, py + oy + 10 * s, 4, 8 * s);
+      ctx.fillRect(px + ox - 2, py + oy + 9 * s, 4, 7 * s);
       ctx.fillStyle = '#22c55e';
       ctx.beginPath();
-      ctx.moveTo(px + ox, py + oy - 14 * s);
-      ctx.lineTo(px + ox - 11 * s, py + oy + 12 * s);
-      ctx.lineTo(px + ox + 11 * s, py + oy + 12 * s);
+      ctx.moveTo(px + ox, py + oy - 13 * s);
+      ctx.lineTo(px + ox - 10 * s, py + oy + 11 * s);
+      ctx.lineTo(px + ox + 10 * s, py + oy + 11 * s);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#4ade80';
+      ctx.beginPath();
+      ctx.moveTo(px + ox, py + oy - 13 * s);
+      ctx.lineTo(px + ox - 5 * s, py + oy + 1 * s);
+      ctx.lineTo(px + ox + 5 * s, py + oy + 1 * s);
       ctx.closePath(); ctx.fill();
     }
   } else if (t === 'W') {
@@ -678,37 +720,40 @@ function drawHighlights() {
   if (!sel || !sel.alive) return;
   /* staged screenshots show the selected unit's ranges even though it acted */
   const staged = !!SHOT;
+  const showRanges = !sel.acted || staged;
   const showMove = G.selMode === 'move' && (staged || (!sel.moved && !sel.acted));
-  if (!sel.acted || staged) {
-    for (const t of attackBandTiles(sel, sel.x, sel.y)) {
-      const px = BX + t.x * TILE, py = BY + t.y * TILE;
-      ctx.fillStyle = 'rgba(239,68,68,0.30)';
-      ctx.fillRect(px + 2, py + 2, TILE - 4, TILE - 4);
-    }
-  }
   if (showMove) {
     for (const n of reachableTiles(sel, TYPES[sel.type].move)) {
       const px = BX + n.x * TILE, py = BY + n.y * TILE;
-      ctx.fillStyle = 'rgba(59,130,246,0.42)';
+      ctx.fillStyle = 'rgba(59,130,246,0.28)';
       ctx.fillRect(px + 2, py + 2, TILE - 4, TILE - 4);
-      ctx.fillStyle = 'rgba(191,219,254,0.95)';
-      ctx.beginPath(); ctx.arc(px + TILE / 2, py + TILE / 2, 5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#93c5fd';
+      ctx.beginPath(); ctx.arc(px + TILE / 2, py + TILE / 2, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(px + TILE / 2, py + TILE / 2, 6, 0, Math.PI * 2); ctx.stroke();
     }
   }
-  if (!sel.acted || staged) {
-    for (const foe of attackableEnemies(sel, sel.x, sel.y)) {
-      const { cx, cy } = tileCenter(foe.x, foe.y);
-      ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(cx, cy, 40, 0, Math.PI * 2); ctx.stroke();
+  if (showRanges) {
+    /* attack band: dashed red outline per tile — range reads without a wash */
+    ctx.strokeStyle = 'rgba(220,38,38,0.85)'; ctx.lineWidth = 2.5;
+    ctx.setLineDash([7, 6]);
+    for (const t of attackBandTiles(sel, sel.x, sel.y)) {
+      const px = BX + t.x * TILE, py = BY + t.y * TILE;
+      ctx.strokeRect(px + 4, py + 4, TILE - 8, TILE - 8);
     }
-    /* staged shots also ring a just-killed target's tile */
+    ctx.setLineDash([]);
+    /* attackable targets (and a just-killed target's tile): bold red ring */
+    const ringTiles = attackableEnemies(sel, sel.x, sel.y).map(u => ({ x: u.x, y: u.y }));
     for (const d of G.deaths) {
-      if (canAttackFrom(sel, sel.x, sel.y, { x: d.x, y: d.y })) {
-        const { cx, cy } = tileCenter(d.x, d.y);
-        ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.arc(cx, cy, 40, 0, Math.PI * 2); ctx.stroke();
-      }
+      if (canAttackFrom(sel, sel.x, sel.y, { x: d.x, y: d.y })) ringTiles.push({ x: d.x, y: d.y });
     }
+    ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 4;
+    ctx.setLineDash([10, 6]);
+    for (const t of ringTiles) {
+      const { cx, cy } = tileCenter(t.x, t.y);
+      ctx.beginPath(); ctx.arc(cx, cy, 41, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.setLineDash([]);
   }
 }
 
@@ -725,23 +770,51 @@ function drawDeathMarkers() {
   }
 }
 
-/* Death labels and the objective ring stay readable over occupying units. */
+/* Death labels and the objective star stay readable over occupying units. */
+function drawStar(cx, cy, r) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rad = i % 2 === 0 ? r : r * 0.44;
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    const sx = cx + rad * Math.cos(a), sy = cy + rad * Math.sin(a);
+    if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+  }
+  ctx.closePath();
+}
+
 function drawOverlays() {
   for (const d of G.deaths) {
     const px = BX + d.x * TILE, py = BY + d.y * TILE;
-    ctx.font = '800 12px Arial, Helvetica, sans-serif';
+    const label = (d.name || d.code) + ' DOWN';
+    let size = 12;
+    ctx.font = `800 ${size}px Arial, Helvetica, sans-serif`;
+    while (ctx.measureText(label).width > TILE - 8 && size > 8) {
+      size -= 0.5;
+      ctx.font = `800 ${size}px Arial, Helvetica, sans-serif`;
+    }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(5,8,16,0.9)';
-    ctx.strokeText(d.code + ' DOWN', px + TILE / 2, py + TILE - 9);
+    ctx.strokeText(label, px + TILE / 2, py + TILE - 9);
     ctx.fillStyle = '#e7e5e4';
-    ctx.fillText(d.code + ' DOWN', px + TILE / 2, py + TILE - 9);
+    ctx.fillText(label, px + TILE / 2, py + TILE - 9);
   }
+  /* objective: gold ring + glowing star badge ABOVE any occupying unit */
   const o = objectiveTile();
-  if (unitAt(o.x, o.y)) {
-    const { cx, cy } = tileCenter(o.x, o.y);
-    ctx.strokeStyle = COL.gold; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(cx, cy, 34, 0, Math.PI * 2); ctx.stroke();
-  }
+  const { cx, cy } = tileCenter(o.x, o.y);
+  const pulse = SHOT ? 1 : 0.75 + 0.25 * Math.sin(G.time / 280);
+  ctx.strokeStyle = COL.gold; ctx.lineWidth = 3.5;
+  ctx.globalAlpha = 0.6 + 0.4 * pulse;
+  ctx.beginPath(); ctx.arc(cx, cy, 43, 0, Math.PI * 2); ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.save();
+  ctx.shadowColor = COL.gold; ctx.shadowBlur = 10;
+  ctx.fillStyle = COL.gold;
+  drawStar(cx + 33, cy - 36, 13);
+  ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = '#854d0e'; ctx.lineWidth = 1.5;
+  drawStar(cx + 33, cy - 36, 13);
+  ctx.stroke();
 }
 
 function drawUnitFigure(u, cx, cy) {
@@ -758,97 +831,171 @@ function drawUnitFigure(u, cx, cy) {
   ctx.beginPath(); ctx.ellipse(cx, cy + 26, 26, 8, 0, 0, Math.PI * 2); ctx.stroke();
 
   ctx.lineWidth = 2.5; ctx.strokeStyle = dark; ctx.fillStyle = main;
-  const body = (w, h, yOff) => { rr(cx - w / 2, top + (yOff || 0), w, h, 8); ctx.fill(); ctx.stroke(); };
+  const body = (w, h, yOff) => { ctx.fillStyle = main; ctx.strokeStyle = dark; rr(cx - w / 2, top + (yOff || 0), w, h, 8); ctx.fill(); ctx.stroke(); };
+  const head = (hy, r) => {
+    ctx.fillStyle = '#f3d5ae'; ctx.strokeStyle = dark; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, hy, r || 8.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = dark;
+    ctx.fillRect(cx - 5, hy - 2, 3, 3); ctx.fillRect(cx + 2, hy - 2, 3, 3);
+  };
+  const hood = (hy) => {
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    ctx.moveTo(cx - 13, hy + 10);
+    ctx.quadraticCurveTo(cx - 12, hy - 12, cx, hy - 13);
+    ctx.quadraticCurveTo(cx + 12, hy - 12, cx + 13, hy + 10);
+    ctx.quadraticCurveTo(cx, hy + 4, cx - 13, hy + 10);
+    ctx.closePath(); ctx.fill();
+  };
 
   switch (u.type) {
     case 'sentinel': {
+      /* tall shield with white cross, sword hilt over the top edge */
+      ctx.strokeStyle = '#92400e'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(cx + 20, top + 16); ctx.lineTo(cx + 20, top - 8); ctx.stroke();
+      ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.moveTo(cx + 13, top - 2); ctx.lineTo(cx + 27, top - 2); ctx.stroke();
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath(); ctx.arc(cx + 20, top - 11, 3.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = main; ctx.strokeStyle = dark; ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.moveTo(cx - 22, top + 4);
-      ctx.lineTo(cx + 22, top + 4);
-      ctx.lineTo(cx + 22, top + 30);
-      ctx.quadraticCurveTo(cx + 22, top + 48, cx, top + 56);
-      ctx.quadraticCurveTo(cx - 22, top + 48, cx - 22, top + 30);
+      ctx.moveTo(cx - 21, top + 2);
+      ctx.lineTo(cx + 21, top + 2);
+      ctx.lineTo(cx + 21, top + 34);
+      ctx.quadraticCurveTo(cx + 21, top + 52, cx, top + 60);
+      ctx.quadraticCurveTo(cx - 21, top + 52, cx - 21, top + 34);
       ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = light; ctx.fillRect(cx - 4, top + 8, 8, 38);
-      ctx.strokeStyle = light; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.arc(cx, top + 2, 12, Math.PI, 0); ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(cx - 3.5, top + 9, 7, 38);
+      ctx.fillRect(cx - 12, top + 19, 24, 7);
+      head(top + 12, 8);
       break;
     }
     case 'vanguard': {
-      body(36, 46, 8);
-      ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 4.5;
-      ctx.beginPath(); ctx.moveTo(cx + 6, cy + 24); ctx.lineTo(cx + 32, top - 10); ctx.stroke();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.beginPath(); ctx.moveTo(cx + 34, top - 18); ctx.lineTo(cx + 25, top - 4); ctx.lineTo(cx + 36, top - 2); ctx.closePath(); ctx.fill();
+      /* long spear held high, helmet crest */
+      body(34, 44, 10);
+      ctx.strokeStyle = '#92400e'; ctx.lineWidth = 4.5;
+      ctx.beginPath(); ctx.moveTo(cx + 4, cy + 26); ctx.lineTo(cx + 30, top - 8); ctx.stroke();
+      ctx.fillStyle = '#e2e8f0'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + 38, top - 20);
+      ctx.lineTo(cx + 24, top - 4);
+      ctx.lineTo(cx + 33, top - 1);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      head(top + 13);
       ctx.fillStyle = light;
-      ctx.beginPath(); ctx.arc(cx, top + 8, 11, Math.PI, 0); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx, top + 10, 10.5, Math.PI, 0); ctx.closePath(); ctx.fill();
+      ctx.fillRect(cx - 2, top - 6, 4, 7);
       break;
     }
     case 'marksman': {
-      body(36, 46, 8);
-      ctx.strokeStyle = '#92400e'; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.moveTo(cx - 22, top + 26); ctx.lineTo(cx + 24, top + 26); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx + 2, top + 18); ctx.lineTo(cx + 2, top + 40); ctx.stroke();
-      ctx.fillStyle = '#facc15';
-      ctx.beginPath(); ctx.arc(cx + 2, top + 21, 3.5, 0, Math.PI * 2); ctx.fill();
+      /* curved bow with a nocked arrow, aimed right */
+      body(34, 44, 10);
+      ctx.strokeStyle = '#92400e'; ctx.lineWidth = 4.5;
+      ctx.beginPath(); ctx.arc(cx + 6, top + 28, 24, -1.15, 1.15); ctx.stroke();
+      ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 1.8;
+      const bx = cx + 6 + 24 * Math.cos(1.15), by = top + 28 + 24 * Math.sin(1.15);
+      const tx2 = cx + 6 + 24 * Math.cos(-1.15), ty2 = top + 28 + 24 * Math.sin(-1.15);
+      ctx.beginPath(); ctx.moveTo(tx2, ty2); ctx.lineTo(cx + 8, top + 28); ctx.lineTo(bx, by); ctx.stroke();
+      ctx.strokeStyle = '#fde68a'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(cx + 6, top + 28); ctx.lineTo(cx + 34, top + 28); ctx.stroke();
+      ctx.fillStyle = '#fde68a';
+      ctx.beginPath(); ctx.moveTo(cx + 40, top + 28); ctx.lineTo(cx + 32, top + 24); ctx.lineTo(cx + 32, top + 32); ctx.closePath(); ctx.fill();
+      head(top + 13);
       break;
     }
     case 'bulwark': {
-      body(52, 44, 12);
-      ctx.fillStyle = main;
-      for (const ox of [-22, -7, 8]) { ctx.fillRect(cx + ox, top + 2, 11, 12); ctx.strokeRect(cx + ox, top + 2, 11, 12); }
+      /* widest tower shield, crenellations, war hammer */
+      ctx.strokeStyle = '#92400e'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(cx + 26, top + 40); ctx.lineTo(cx + 36, top + 14); ctx.stroke();
+      ctx.fillStyle = '#94a3b8'; ctx.strokeStyle = dark; ctx.lineWidth = 2;
+      rr(cx + 26, top + 2, 20, 13, 3); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = main; ctx.strokeStyle = dark; ctx.lineWidth = 2.5;
+      rr(cx - 27, top + 8, 54, 48, 5); ctx.fill(); ctx.stroke();
+      for (const ox of [-27, -10, 7]) { ctx.fillRect(cx + ox, top - 1, 12, 11); ctx.strokeRect(cx + ox, top - 1, 12, 11); }
       ctx.fillStyle = light;
-      for (const [ox, oy] of [[-16, 26], [0, 26], [16, 26], [-8, 40], [8, 40]]) {
-        ctx.beginPath(); ctx.arc(cx + ox, top + oy, 2.6, 0, Math.PI * 2); ctx.fill();
+      for (const [ox, oy] of [[-17, 24], [0, 24], [17, 24], [-9, 39], [9, 39]]) {
+        ctx.beginPath(); ctx.arc(cx + ox, top + oy, 2.8, 0, Math.PI * 2); ctx.fill();
       }
+      head(top + 17, 8);
       break;
     }
     case 'skirmisher': {
-      body(30, 46, 8);
+      /* low cloaked figure, dagger out */
       ctx.fillStyle = dark;
-      ctx.beginPath(); ctx.moveTo(cx - 13, top + 12); ctx.lineTo(cx, top - 4); ctx.lineTo(cx + 13, top + 12); ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(cx - 20, cy + 24);
+      ctx.quadraticCurveTo(cx - 16, top + 16, cx, top + 14);
+      ctx.quadraticCurveTo(cx + 16, top + 16, cx + 20, cy + 24);
+      ctx.closePath(); ctx.fill();
+      body(26, 34, 20);
       ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 3.5;
-      ctx.beginPath(); ctx.moveTo(cx - 24, top + 46); ctx.lineTo(cx - 9, top + 24); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx + 24, top + 46); ctx.lineTo(cx + 9, top + 24); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx + 14, top + 34); ctx.lineTo(cx + 30, top + 24); ctx.stroke();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath(); ctx.moveTo(cx + 36, top + 20); ctx.lineTo(cx + 27, top + 22); ctx.lineTo(cx + 29, top + 29); ctx.closePath(); ctx.fill();
+      head(top + 20, 7.5);
+      hood(top + 20);
       break;
     }
     case 'ravager': {
+      /* hulking body, wide double-headed axe */
       body(50, 48, 8);
       ctx.strokeStyle = '#92400e'; ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.moveTo(cx + 16, top + 34); ctx.lineTo(cx + 30, top + 12); ctx.stroke();
-      ctx.fillStyle = '#92400e';
-      ctx.beginPath(); ctx.arc(cx + 32, top + 8, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(cx + 14, cy + 22); ctx.lineTo(cx + 30, top + 6); ctx.stroke();
+      ctx.fillStyle = '#cbd5e1'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(cx + 30, top + 6);
+      ctx.quadraticCurveTo(cx + 48, top - 6, cx + 46, top + 12);
+      ctx.quadraticCurveTo(cx + 40, top + 8, cx + 31, top + 12);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx + 30, top + 6);
+      ctx.quadraticCurveTo(cx + 14, top - 8, cx + 15, top + 12);
+      ctx.quadraticCurveTo(cx + 21, top + 8, cx + 29, top + 12);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      head(top + 13);
       ctx.strokeStyle = light; ctx.lineWidth = 3.5;
-      ctx.beginPath(); ctx.moveTo(cx - 12, top + 6); ctx.lineTo(cx - 18, top - 4); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx + 12, top + 6); ctx.lineTo(cx + 18, top - 4); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx - 10, top + 7); ctx.lineTo(cx - 17, top - 3); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx + 10, top + 7); ctx.lineTo(cx + 17, top - 3); ctx.stroke();
       break;
     }
     case 'stalker': {
-      body(28, 46, 8);
+      /* small bow + deep hood cloak */
       ctx.fillStyle = dark;
-      ctx.beginPath(); ctx.moveTo(cx - 12, top + 12); ctx.lineTo(cx, top - 6); ctx.lineTo(cx + 12, top + 12); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(cx + 20, top + 26, 13, -0.4, 1.9); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - 17, cy + 24);
+      ctx.quadraticCurveTo(cx - 14, top + 14, cx, top + 12);
+      ctx.quadraticCurveTo(cx + 14, top + 14, cx + 17, cy + 24);
+      ctx.closePath(); ctx.fill();
+      body(24, 38, 16);
+      ctx.strokeStyle = '#92400e'; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(cx + 12, top + 28, 14, -1.1, 1.1); ctx.stroke();
+      ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 1.5;
+      const sx = cx + 12 + 14 * Math.cos(-1.1), sy = top + 28 + 14 * Math.sin(-1.1);
+      const ex = cx + 12 + 14 * Math.cos(1.1), ey = top + 28 + 14 * Math.sin(1.1);
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+      head(top + 19, 7.5);
+      hood(top + 19);
       break;
     }
     case 'archer': {
-      body(36, 46, 8);
-      ctx.strokeStyle = '#92400e'; ctx.lineWidth = 3.5;
-      ctx.beginPath(); ctx.arc(cx + 18, top + 26, 18, -1.25, 1.25); ctx.stroke();
-      ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 1.6;
-      const ax = cx + 18 + 18 * Math.cos(-1.25), ay = top + 26 + 18 * Math.sin(-1.25);
-      const bx = cx + 18 + 18 * Math.cos(1.25), by = top + 26 + 18 * Math.sin(1.25);
-      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+      /* tall longbow with string and arrow */
+      body(34, 44, 10);
+      ctx.strokeStyle = '#92400e'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(cx + 4, top + 28, 30, -1.2, 1.2); ctx.stroke();
+      ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 1.8;
+      const ax = cx + 4 + 30 * Math.cos(-1.2), ay = top + 28 + 30 * Math.sin(-1.2);
+      const bx2 = cx + 4 + 30 * Math.cos(1.2), by2 = top + 28 + 30 * Math.sin(1.2);
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx2, by2); ctx.stroke();
+      ctx.strokeStyle = '#fde68a'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(cx + 12, top + 28); ctx.lineTo(cx + 36, top + 28); ctx.stroke();
+      head(top + 13);
+      ctx.fillStyle = light;
+      ctx.beginPath(); ctx.arc(cx, top + 10, 10, Math.PI, 0); ctx.closePath(); ctx.fill();
       break;
     }
-    default: body(36, 46, 8);
+    default: body(36, 46, 8); head(top + 12);
   }
-
-  /* head */
-  ctx.fillStyle = '#f3d5ae'; ctx.strokeStyle = dark; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(cx, top + 12, 8.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = dark;
-  ctx.fillRect(cx - 5, top + 10, 3, 3); ctx.fillRect(cx + 2, top + 10, 3, 3);
 
   /* type code badge */
   ctx.fillStyle = 'rgba(8,12,24,0.75)';
@@ -880,13 +1027,16 @@ function drawUnit(u) {
     text('✓', px + TILE - 14, py + 17, 12, '#052e16', 'center', 900);
   }
 
-  /* HP bar + numeric HP */
+  /* HP bar + numeric HP: faction-coloured border, fill green→red by HP% */
   const bw = 68, bx = cx - bw / 2, byy = py + 5;
   ctx.fillStyle = 'rgba(5,8,16,0.8)';
   rr(bx - 2, byy - 2, bw + 4, 22, 4); ctx.fill();
+  ctx.strokeStyle = u.side === 'line' ? '#60a5fa' : '#fb923c';
+  ctx.lineWidth = 2;
+  rr(bx - 2, byy - 2, bw + 4, 22, 4); ctx.stroke();
   ctx.fillStyle = '#334155'; ctx.fillRect(bx, byy, bw, 8);
   const frac = Math.max(0, u.hp / u.maxHp);
-  ctx.fillStyle = frac > 0.5 ? COL.good : frac > 0.25 ? '#facc15' : COL.bad;
+  ctx.fillStyle = hpColor(frac);
   ctx.fillRect(bx, byy, bw * frac, 8);
   text(`${u.hp}/${u.maxHp}`, cx, byy + 15, 12, '#ffffff', 'center', 800);
 }
@@ -943,31 +1093,52 @@ function drawTopBar() {
   text(`TURN ${G.turn}`, 560, 25, 20, COL.ink, 'left', 900);
   text(`SCORE ${G.score}`, 700, 25, 20, COL.gold, 'left', 900);
   text(`LINE ${lineAlive} · BREACH ${breachAlive}`, 880, 25, 15, COL.muted, 'left', 700);
-  const chip = G.phase === 'enemy' ? ['ENEMY PHASE', COL.breach] : G.phase === 'over' ? ['BATTLE OVER', '#475569'] : ['PLAYER PHASE', COL.line];
+  const chip = G.turnComplete ? [`END OF TURN ${G.turn}`, COL.gold, '#422006']
+    : G.phase === 'enemy' ? ['ENEMY PHASE', COL.breach, '#ffffff']
+    : G.phase === 'over' ? ['BATTLE OVER', '#475569', '#ffffff']
+    : ['PLAYER PHASE', COL.line, '#ffffff'];
   ctx.fillStyle = chip[1];
   rr(1088, 9, 176, 30, 8); ctx.fill();
-  text(chip[0], 1176, 25, 15, '#ffffff', 'center', 900);
+  text(chip[0], 1176, 25, 15, chip[2], 'center', 900);
 }
 
 function drawInitiative() {
-  const order = initiativeOrder();
-  const n = order.length;
-  const gap = 6, totalW = COLS * TILE;
-  const cw = (totalW - gap * (n - 1)) / n;
-  text('INITIATIVE', BX, 62, 11, COL.faint, 'left', 800);
-  order.forEach((u, i) => {
-    const x = BX + i * (cw + gap), y = 70;
-    const line = u.side === 'line';
-    ctx.fillStyle = !u.alive ? '#1f2937' : line ? COL.lineDark : COL.breachDark;
-    rr(x, y, cw, 32, 6); ctx.fill();
-    ctx.strokeStyle = G.selectedId === u.id ? '#ffffff' : line ? COL.line : COL.breach;
-    ctx.lineWidth = G.selectedId === u.id ? 2.5 : 1.5;
-    rr(x, y, cw, 32, 6); ctx.stroke();
-    const label = `${TYPES[u.type].code} ${TYPES[u.type].spd}`;
-    text(label, x + cw / 2, y + 17, 14, !u.alive ? '#6b7280' : u.acted ? '#a8b6d4' : '#ffffff', 'center', 800);
-    if (!u.alive) text('✕', x + cw - 11, y + 11, 13, COL.bad, 'center', 900);
-    else if (u.acted) text('✓', x + cw - 11, y + 11, 13, COL.good, 'center', 900);
-  });
+  /* two phase blocks: the Line acts in speed order, then the Breach */
+  text('PHASE ORDER: Line → Breach', BX, 60, 11.5, COL.faint, 'left', 800);
+  const bySpeed = side => G.units.filter(u => u.side === side)
+    .sort((a, b) => TYPES[b.type].spd - TYPES[a.type].spd || a.seq - b.seq);
+  const lineUnits = bySpeed('line');
+  const breachUnits = bySpeed('breach');
+  const totalW = COLS * TILE, arrowW = 30;
+  const unitW = (totalW - arrowW) / (lineUnits.length + breachUnits.length);
+  const blocks = [
+    { label: 'LINE PHASE', units: lineUnits, bg: COL.lineDark, edge: COL.line, ink: COL.lineLight, x: BX },
+    { label: 'BREACH PHASE', units: breachUnits, bg: COL.breachDark, edge: COL.breach, ink: COL.breachLight, x: BX + unitW * lineUnits.length + arrowW },
+  ];
+  text('→', BX + unitW * lineUnits.length + arrowW / 2, 86, 22, COL.gold, 'center', 900);
+  for (const block of blocks) {
+    const bw = unitW * block.units.length;
+    ctx.fillStyle = block.bg;
+    rr(block.x, 66, bw, 40, 7); ctx.fill();
+    ctx.strokeStyle = block.edge; ctx.lineWidth = 1.5;
+    rr(block.x, 66, bw, 40, 7); ctx.stroke();
+    text(block.label, block.x + 8, 75, 10, block.ink, 'left', 900);
+    block.units.forEach((u, i) => {
+      const cw = unitW - 8;
+      const x = block.x + 4 + i * unitW, y = 82;
+      ctx.globalAlpha = !u.alive ? 0.55 : u.acted ? 0.62 : 1;
+      ctx.fillStyle = '#0b1120';
+      rr(x, y, cw, 20, 5); ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = G.selectedId === u.id ? '#ffffff' : block.edge;
+      ctx.lineWidth = G.selectedId === u.id ? 2.5 : 1.2;
+      rr(x, y, cw, 20, 5); ctx.stroke();
+      const label = `${TYPES[u.type].code} ${TYPES[u.type].spd}`;
+      text(label, x + cw / 2 - 4, y + 11, 12.5, !u.alive ? '#6b7280' : u.acted ? '#a8b6d4' : '#ffffff', 'center', 800);
+      if (!u.alive) text('✕', x + cw - 9, y + 11, 12, COL.bad, 'center', 900);
+      else if (u.acted) text('✓', x + cw - 9, y + 11, 12, COL.good, 'center', 900);
+    });
+  }
 }
 
 function terrainName(t) {
@@ -995,83 +1166,107 @@ function drawPanel() {
   const sel = G.selectedId ? byId(G.selectedId) : null;
 
   /* selected unit card */
-  panelBox(PX, BY, PW, 142, 'SELECTED UNIT');
+  panelBox(PX, BY, PW, 150, 'SELECTED UNIT');
   if (sel) {
     const d = TYPES[sel.type];
     const sideColor = sel.side === 'line' ? COL.lineLight : COL.breachLight;
-    text(d.name.toUpperCase(), PX + 14, BY + 42, 22, sideColor, 'left', 900);
-    text(sel.side === 'line' ? 'THE LINE' : 'THE BREACH', PX + PW - 14, BY + 42, 13, COL.muted, 'right', 800);
+    text(d.name.toUpperCase(), PX + 14, BY + 38, 21, sideColor, 'left', 900);
+    text(sel.side === 'line' ? 'THE LINE' : 'THE BREACH', PX + PW - 14, BY + 38, 13, COL.muted, 'right', 800);
     const bw = PW - 28;
-    ctx.fillStyle = '#334155'; ctx.fillRect(PX + 14, BY + 58, bw, 12);
+    ctx.fillStyle = '#334155'; ctx.fillRect(PX + 14, BY + 52, bw, 11);
     const frac = Math.max(0, sel.hp / sel.maxHp);
-    ctx.fillStyle = frac > 0.5 ? COL.good : frac > 0.25 ? '#facc15' : COL.bad;
-    ctx.fillRect(PX + 14, BY + 58, bw * frac, 12);
-    text(`HP ${sel.hp}/${sel.maxHp}`, PX + 14, BY + 84, 15, COL.ink, 'left', 800);
-    text(sel.alive ? (sel.acted ? 'ACTED ✓' : 'READY') : 'FALLEN', PX + PW - 14, BY + 84, 14, sel.acted ? COL.good : COL.gold, 'right', 800);
+    ctx.fillStyle = hpColor(frac);
+    ctx.fillRect(PX + 14, BY + 52, bw * frac, 11);
+    ctx.strokeStyle = sel.side === 'line' ? '#60a5fa' : '#fb923c'; ctx.lineWidth = 1.5;
+    ctx.strokeRect(PX + 14, BY + 52, bw, 11);
+    text(`HP ${sel.hp}/${sel.maxHp}`, PX + 14, BY + 76, 15, COL.ink, 'left', 800);
+    text(sel.alive ? (sel.acted ? 'ACTED ✓' : 'READY') : 'FALLEN', PX + PW - 14, BY + 76, 14, sel.acted ? COL.good : COL.gold, 'right', 800);
     const rangeTxt = d.rMin === d.rMax ? `${d.rMin}` : `${d.rMin}-${d.rMax}`;
-    text(`Move ${d.move}   Range ${rangeTxt}   Dmg ${d.dmg}   Speed ${d.spd}`, PX + 14, BY + 106, 15, COL.ink, 'left', 700);
+    text(`Move ${d.move}   Range ${rangeTxt}   Dmg ${d.dmg}   Speed ${d.spd}`, PX + 14, BY + 96, 15, COL.ink, 'left', 700);
     const t = terrainAt(sel.x, sel.y);
-    text(`On ${terrainName(t)} — ${terrainEffect(t)}`, PX + 14, BY + 126, 12.5, COL.muted, 'left', 600);
+    const obj = objectiveTile();
+    const onObjective = sel.x === obj.x && sel.y === obj.y;
+    text(`On ${terrainName(t)} — ${terrainEffect(t)}${onObjective ? ' · Objective tile' : ''}`, PX + 14, BY + 115, 12, COL.muted, 'left', 600);
+    text(previewText(), PX + 14, BY + 135, 13, COL.gold, 'left', 800);
   } else {
     text('Click a blue unit to select it.', PX + 14, BY + 52, 16, COL.muted, 'left', 700);
-    text('Blue tiles = move. Red tiles = attack range.', PX + 14, BY + 76, 13, COL.muted, 'left', 600);
+    text('Blue dots = move. Red ring = can attack.', PX + 14, BY + 76, 13, COL.muted, 'left', 600);
     text('Click the unit again after moving to wait.', PX + 14, BY + 96, 13, COL.muted, 'left', 600);
+    text(previewText(), PX + 14, BY + 122, 13, COL.gold, 'left', 800);
   }
 
   /* objective box */
-  const oy = BY + 152;
-  panelBox(PX, oy, PW, 74, 'OBJECTIVE');
-  text('Hold the gold star 2 turns — or rout the Breach', PX + 14, oy + 40, 14.5, COL.ink, 'left', 700);
+  const oy = BY + 156;
+  panelBox(PX, oy, PW, 62, 'OBJECTIVE');
+  ctx.fillStyle = COL.gold;
+  rr(PX + 150, oy + 6, 224, 22, 6); ctx.fill();
+  text('OBJECTIVE: HOLD 2 TURNS', PX + 262, oy + 18, 12.5, '#422006', 'center', 900);
   for (let i = 0; i < 2; i++) {
     ctx.fillStyle = i < G.hold ? COL.gold : '#334155';
-    ctx.beginPath(); ctx.arc(PX + 24 + i * 30, oy + 60, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(PX + 24 + i * 28, oy + 44, 7.5, 0, Math.PI * 2); ctx.fill();
   }
-  text(`Hold ${G.hold}/2`, PX + 86, oy + 61, 14, COL.muted, 'left', 700);
-  text(`Turn limit ${MAX_TURN}`, PX + PW - 14, oy + 61, 13, COL.muted, 'right', 600);
+  text(`Hold ${G.hold}/2 — or rout the Breach`, PX + 84, oy + 45, 13.5, COL.ink, 'left', 700);
+  text(`Turn limit ${MAX_TURN}`, PX + PW - 14, oy + 45, 12.5, COL.muted, 'right', 600);
 
-  /* event log */
-  const ly = oy + 84;
-  panelBox(PX, ly, PW, 92, 'EVENT LOG');
-  const last3 = G.log.slice(-3);
-  last3.forEach((line, i) => {
-    text(line, PX + 14, ly + 40 + i * 20, 13.5, i === last3.length - 1 ? COL.ink : COL.muted, 'left', 600);
+  /* event log: every damage event of the turn, newest last */
+  const ly = oy + 68;
+  panelBox(PX, ly, PW, 128, 'EVENT LOG');
+  const last6 = G.log.slice(-6);
+  last6.forEach((line, i) => {
+    const isScore = line.startsWith('Score ');
+    text(line, PX + 14, ly + 38 + i * 16.5, 13, isScore ? COL.gold : i === last6.length - 1 ? COL.ink : COL.muted, 'left', isScore ? 800 : 600);
   });
 
-  /* terrain legend */
-  const gy = ly + 102;
-  panelBox(PX, gy, PW, 166, 'TERRAIN LEGEND');
+  /* campaign strip */
+  const cy2 = ly + 134;
+  panelBox(PX, cy2, PW, 40, '');
+  text(`CAMPAIGN — Map ${G.mapIndex + 1}/3 ${MAPS[G.mapIndex].name}`, PX + 14, cy2 + 13, 13, COL.ink, 'left', 800);
+  const nextNote = G.mapIndex === 0 ? 'Map 2: Bulwark + Stalker join · Map 3: final stand'
+    : G.mapIndex === 1 ? 'Map 3: final stand · score carries over' : 'Final map · score carries over';
+  text(nextNote, PX + 14, cy2 + 29, 12, COL.muted, 'left', 600);
+
+  /* terrain + highlight legend */
+  const gy = cy2 + 46;
+  panelBox(PX, gy, PW, 134, 'LEGEND');
   const rows = [
     ['F', 'Forest', 'cost 2 · ranged taken -3'],
     ['W', 'Water', 'cost 3 · shots across -2'],
     ['H', 'High ground', 'climb +1 · ranged +2 · melee vs -2'],
     ['#', 'Wall', 'impassable · blocks sight'],
     ['*', 'Objective', 'end 2 player phases here to win'],
+    ['R', 'Attack ring', 'red ring = can attack · blue dot = move'],
   ];
   rows.forEach((row, i) => {
-    const ry = gy + 38 + i * 26;
+    const ry = gy + 34 + i * 18.5;
     ctx.save();
-    ctx.translate(PX + 14, ry - 11);
-    ctx.scale(22 / TILE, 22 / TILE);
+    ctx.translate(PX + 14, ry - 9);
+    ctx.scale(18 / TILE, 18 / TILE);
     if (row[0] === '*') {
       ctx.fillStyle = '#3d5a16'; ctx.fillRect(0, 0, TILE, TILE);
       ctx.fillStyle = COL.gold;
-      ctx.beginPath(); ctx.arc(TILE / 2, TILE / 2, 22, 0, Math.PI * 2); ctx.fill();
+      drawStar(TILE / 2, TILE / 2, 26); ctx.fill();
+    } else if (row[0] === 'R') {
+      ctx.fillStyle = '#3d5a16'; ctx.fillRect(0, 0, TILE, TILE);
+      ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 10;
+      ctx.setLineDash([16, 10]);
+      ctx.beginPath(); ctx.arc(TILE / 2, TILE / 2, 32, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
     } else {
       drawTerrainGlyph(row[0]);
     }
     ctx.restore();
-    text(row[1], PX + 46, ry, 13.5, COL.ink, 'left', 700);
-    text(row[2], PX + 160, ry, 12.5, COL.muted, 'left', 600);
+    text(row[1], PX + 42, ry, 13, COL.ink, 'left', 700);
+    text(row[2], PX + 148, ry, 12, COL.muted, 'left', 600);
   });
 
   /* end turn button */
-  const by2 = gy + 176;
-  const canEnd = G.phase === 'player' && G.screen === 'battle';
+  const by2 = gy + 140;
+  const canEnd = G.phase === 'player' && G.screen === 'battle' && !G.turnComplete;
   ctx.fillStyle = canEnd ? COL.line : '#334155';
-  rr(PX, by2, PW, 46, 10); ctx.fill();
-  text(G.phase === 'enemy' ? 'BREACH MOVING…' : 'END TURN', PX + PW / 2, by2 + 24, 19, '#ffffff', 'center', 900);
-  if (canEnd) buttons.push({ x: PX, y: by2, w: PW, h: 46, action: 'endTurn' });
-  text('Score = damage dealt + 100 per kill', PX + PW / 2, by2 + 62, 12, COL.faint, 'center', 600);
+  rr(PX, by2, PW, 42, 10); ctx.fill();
+  text(G.turnComplete ? 'NEXT TURN' : G.phase === 'enemy' ? 'BREACH MOVING…' : 'END TURN', PX + PW / 2, by2 + 22, 19, '#ffffff', 'center', 900);
+  if (canEnd) buttons.push({ x: PX, y: by2, w: PW, h: 42, action: 'endTurn' });
+  text('Score = damage dealt + 100 per kill', PX + PW / 2, by2 + 56, 12, COL.faint, 'center', 600);
 }
 
 /* draws one terrain glyph in a TILE-sized box at the current origin */
@@ -1302,70 +1497,81 @@ function frame(stamp) {
 /* ---------------- screenshot staging ----------------
    Deterministic tableaux for ?shot=1..4&seed=7. Numbers reconcile with the
    campaign story: score = player damage + 100 per kill. */
-function stageUnit(id, x, y, hp, acted) {
+function stageUnit(id, x, y, hp, acted, freshDeath) {
   const u = byId(id);
   u.x = x; u.y = y; u.rx = x; u.ry = y; u.path = [];
   u.hp = hp; u.alive = hp > 0; u.acted = acted;
   u.moved = acted; u.attacked = acted; u.hasAttackedEver = acted;
-  if (!u.alive) G.deaths.push({ x, y, code: TYPES[u.type].code, side: u.side });
+  /* only the turn's fresh death keeps a marker; older corpses are cleared */
+  if (!u.alive && freshDeath) {
+    G.deaths.push({ x, y, code: TYPES[u.type].code, name: TYPES[u.type].name.toUpperCase(), side: u.side });
+  }
   return u;
 }
 
 function stageShot(n) {
   loadMap(0, false);
   G.hold = 0;
+  /* every tableau is an end-of-turn state: all units acted, chip says so */
+  G.phase = 'player';
+  G.turnComplete = true;
   if (n === 1) {
-    G.turn = 1; G.score = 10; G.phase = 'player';
-    stageUnit('sentinel', 1, 2, 40, false);
+    G.turn = 1; G.score = 10;
+    stageUnit('sentinel', 1, 2, 40, true);
     stageUnit('vanguard', 3, 3, 16, true);
-    stageUnit('marksman', 0, 4, 25, false);
+    stageUnit('marksman', 0, 4, 25, true);
     stageUnit('skirmisher', 5, 2, 25, true);
     stageUnit('ravager', 4, 3, 35, true);
-    stageUnit('archer', 7, 4, 20, false);
+    stageUnit('archer', 7, 4, 20, true);
     G.selectedId = 'vanguard'; G.selMode = 'move';
     spawnFloater(4, 3, '-10', '#fde047', true);
     spawnFloater(3, 3, '-14', '#fb7185', true);
-    G.log = ['Turn 1 — the Line holds the crossing.', 'Vanguard spears Ravager -10', 'Ravager clubs Vanguard -14'];
+    G.lastAttack = 'Last attack: Vanguard → Ravager -10 (45→35)';
+    G.log = ['Vanguard spears Ravager -10 (45→35)', 'Ravager clubs Vanguard -14 (30→16)', 'Score +10 → 10'];
   } else if (n === 2) {
-    G.turn = 2; G.score = 20; G.phase = 'enemy';
+    G.turn = 2; G.score = 20;
     stageUnit('sentinel', 2, 2, 40, true);
-    stageUnit('vanguard', 3, 3, 0, true);
-    stageUnit('marksman', 0, 4, 25, false);
+    stageUnit('vanguard', 3, 3, 0, true, true);
+    stageUnit('marksman', 0, 4, 25, true);
     stageUnit('skirmisher', 4, 2, 25, true);
     stageUnit('ravager', 4, 3, 25, true);
     stageUnit('archer', 6, 4, 20, true);
-    G.selectedId = 'ravager'; G.selMode = 'attack';
+    G.selectedId = 'ravager'; G.selMode = 'move';
+    spawnFloater(4, 3, '-10', '#fde047', true);
     spawnFloater(3, 3, '-14', '#fb7185', true);
     spawnFloater(3, 3, '-4', '#fb7185', true);
     spawnLine(6, 4, 3, 3, true);
-    G.log = ['Sentinel takes the high ground.', 'Ravager clubs Vanguard -14', 'Archer shoots Vanguard -4 · Vanguard falls'];
+    G.lastAttack = 'Last attack: Archer → Vanguard -4 (7-3 forest)';
+    G.log = ['Vanguard spears Ravager -10 (35→25)', 'Ravager clubs Vanguard -14 (16→2)', 'Archer shoots Vanguard -4 (2→0) · Vanguard falls', 'Score +10 → 20'];
   } else if (n === 3) {
-    G.turn = 3; G.score = 32; G.phase = 'player';
+    G.turn = 3; G.score = 32;
     stageUnit('sentinel', 3, 2, 26, true);
-    stageUnit('vanguard', 3, 3, 0, true);
-    stageUnit('marksman', 0, 4, 25, false);
-    stageUnit('skirmisher', 4, 2, 13, false);
+    stageUnit('vanguard', 3, 3, 0, true, false);
+    stageUnit('marksman', 0, 4, 25, true);
+    stageUnit('skirmisher', 4, 2, 13, true);
     stageUnit('ravager', 3, 3, 25, true);
     stageUnit('archer', 5, 4, 20, true);
     G.selectedId = 'sentinel'; G.selMode = 'move';
     spawnFloater(4, 2, '-12', '#fde047', true);
     spawnFloater(3, 2, '-14', '#fb7185', true);
-    G.log = ['Turn 3 — Sentinel counterattacks.', 'Sentinel clubs Skirmisher -12', 'Ravager clubs Sentinel -14'];
+    G.lastAttack = 'Last attack: Sentinel → Skirmisher -12 (25→13)';
+    G.log = ['Sentinel clubs Skirmisher -12 (25→13)', 'Ravager clubs Sentinel -14 (40→26)', 'Score +12 → 32'];
   } else if (n === 4) {
-    G.turn = 4; G.score = 153; G.phase = 'player';
+    G.turn = 4; G.score = 153;
     stageUnit('sentinel', 3, 2, 8, true);
-    stageUnit('vanguard', 3, 3, 0, true);
+    stageUnit('vanguard', 3, 3, 0, true, false);
     stageUnit('marksman', 2, 3, 25, true);
-    stageUnit('skirmisher', 4, 2, 0, true);
+    stageUnit('skirmisher', 4, 2, 0, true, true);
     stageUnit('ravager', 3, 3, 25, true);
     stageUnit('archer', 5, 4, 20, true);
-    G.selectedId = 'marksman'; G.selMode = 'attack';
+    G.selectedId = 'marksman'; G.selMode = 'move';
     spawnFloater(4, 2, '-12', '#fde047', true);
     spawnFloater(4, 2, '-9', '#fde047', true);
     spawnFloater(3, 2, '-14', '#fb7185', true);
     spawnFloater(3, 2, '-4', '#fb7185', true);
     spawnLine(2, 3, 4, 2, true);
-    G.log = ['Marksman shoots Skirmisher -9 · Skirmisher falls', 'Ravager clubs Sentinel -14', 'Archer shoots Sentinel -4'];
+    G.lastAttack = 'Last attack: Marksman → Skirmisher -9 (1→0)';
+    G.log = ['Sentinel clubs Skirmisher -12 (13→1)', 'Marksman shoots Skirmisher -9 (1→0) · Skirmisher falls', 'Ravager clubs Sentinel -14 (26→12)', 'Archer shoots Sentinel -4 (12→8)', 'Score +121 → 153'];
   }
 }
 
@@ -1374,6 +1580,11 @@ function snapshot() {
   return {
     screen: G.screen, map: G.mapIndex, turn: G.turn, score: G.score,
     hold: G.hold, phase: G.phase, selected: G.selectedId,
+    turnComplete: G.turnComplete,
+    phaseChip: G.turnComplete ? `END OF TURN ${G.turn}` : G.phase === 'enemy' ? 'ENEMY PHASE' : G.phase === 'over' ? 'BATTLE OVER' : 'PLAYER PHASE',
+    lastAttack: G.lastAttack,
+    preview: previewText(),
+    floaters: G.floaters.map(f => ({ x: f.x, y: f.y, text: f.text })),
     objective: objectiveTile(),
     units: G.units.map(u => ({
       id: u.id, type: u.type, side: u.side, x: u.x, y: u.y,
