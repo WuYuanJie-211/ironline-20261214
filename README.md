@@ -4,21 +4,25 @@
 [![rank](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600/WuYuanJie-211/ironline-20261214/rank.svg)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600)
 [![reward](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600/WuYuanJie-211/ironline-20261214/reward.svg)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600)
 
-**Hold the tile. Break the line.** Ironline is a turn-based tactics game on an 8×6 grid.
-You command **The Line** (steel blue) against **The Breach** (rust), an AI that hunts your
-weakest unit, falls back to forest cover when hurt, and pushes for high ground. Win by
+**Hold the tile. Break the line.** Ironline is a turn-based trench-warfare tactics game
+on an 8×6 grid, fought under searchlights across mud, flooded craters and bunker ruins.
+You command **The Line** (blue-white) against **The Breach** (orange-red), an AI that hunts
+your weakest unit, falls back to trench cover when hurt, and pushes for the ridge. Win by
 routing every Breach unit, or by ending two consecutive player phases on the gold star.
 Lose if your whole squad falls or turn 15 ends. Three maps, one campaign, score carries.
 
 ## How to play
 
-- Click a blue unit to select it. Blue tiles are its move range (terrain costs apply);
-  red tiles are its attack band; red-ringed enemies can be attacked right now.
-- Click a blue tile to move, then click a red-ringed enemy to attack. Clicking the unit
-  again after moving makes it wait. Each unit acts once per turn.
+- Click a blue unit to select it. Blue dots are its move range (terrain costs apply);
+  the dashed red band is its attack range; red-ringed enemies can be attacked right now,
+  with a yellow sight-line drawn to each target.
+- Click a blue dot to move, then click a red-ringed enemy to attack. Clicking the unit
+  again after moving makes it wait. Each unit acts once per turn. The action bar under
+  the inspection panel offers Move / Attack / Wait / End Turn.
+- Shield pips on a tile show its cover: two = full cover (trench scrub), one = half
+  cover (ridge). The turn-order timeline at the top orders each phase by Speed.
 - **End Turn** (or press `E`) hands over to the Breach. `Esc` deselects.
 - Score = damage your units deal (after terrain and aura reductions) + 100 per kill.
-- The initiative strip orders units by Speed; ✓ means acted, ✕ means fallen.
 
 ## Units
 
@@ -37,11 +41,11 @@ Lose if your whole squad falls or turn 15 ends. Three maps, one campaign, score 
 
 | Terrain | Effect |
 | --- | --- |
-| Plains | Move cost 1, no modifier |
-| Forest | Move cost 2; ranged damage against a unit in forest −3 |
-| Water | Move cost 3; ranged damage across water −2 |
-| High ground | Climbing costs +1; ranged damage from high ground +2; melee against a unit on high ground −2 |
-| Wall | Impassable; blocks movement and ranged line of sight |
+| Open mud | Move cost 1, no cover, no modifier |
+| Trench scrub | Full cover. Move cost 2; ranged damage against a unit in the trench −3 |
+| Flooded crater | Move cost 3; ranged damage across the water −2 |
+| Ridge | Half cover. Climbing costs +1; ranged damage from the ridge +2; melee against a unit on the ridge −2 |
+| Bunker ruin | Impassable; blocks movement and ranged line of sight |
 | Objective (gold star) | End two consecutive player phases on it to win the map |
 
 All damage reductions stack but a hit always deals at least 1.
