@@ -31,9 +31,9 @@ Lose if your whole squad falls or turn 15 ends. Three maps, one campaign, score 
 | Sentinel | Line | 40 | 3 | 1 | 12 | 5 | Adjacent Line allies take 5 less damage (min 1) |
 | Vanguard | Line | 30 | 4 | 1–2 | 10 | 7 | Spear strikes at distance 2 |
 | Marksman | Line | 25 | 3 | 2–3 | 9 | 6 | Crossbow band; cannot fire point-blank |
-| Bulwark | Line | 60 | 2 | 1 | 8 | 3 | On high ground takes 2 less damage |
+| Bulwark | Line | 60 | 2 | 1 | 8 | 3 | On a ridge takes 2 less damage |
 | Skirmisher | Breach | 25 | 5 | 1 | 10 | 8 | After attacking without moving, may move 2 |
-| Ravager | Breach | 45 | 3 | 1 | 14 | 4 | +4 damage vs units on high ground |
+| Ravager | Breach | 45 | 3 | 1 | 14 | 4 | +4 damage vs units on a ridge |
 | Stalker | Breach | 20 | 6 | 1–2 | 8 | 9 | First attack of the battle deals +6 |
 | Archer | Breach | 20 | 3 | 2–4 | 7 | 6 | Longbow band; walls block its sight |
 
@@ -43,7 +43,7 @@ Lose if your whole squad falls or turn 15 ends. Three maps, one campaign, score 
 | --- | --- |
 | Open mud | Move cost 1, no cover, no modifier |
 | Trench scrub | Full cover. Move cost 2; ranged damage against a unit in the trench −3 |
-| Flooded crater | Move cost 3; ranged damage across the water −2 |
+| Flooded crater | Move cost 3; ranged damage across the crater −2 |
 | Ridge | Half cover. Climbing costs +1; ranged damage from the ridge +2; melee against a unit on the ridge −2 |
 | Bunker ruin | Impassable; blocks movement and ranged line of sight |
 | Objective (gold star) | End two consecutive player phases on it to win the map |
