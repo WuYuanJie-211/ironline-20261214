@@ -4,57 +4,61 @@
 [![rank](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600/WuYuanJie-211/ironline-20261214/rank.svg)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600)
 [![reward](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600/WuYuanJie-211/ironline-20261214/reward.svg)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600)
 
-**Hold the tile. Break the line.** Ironline is a turn-based trench-warfare tactics game
-on an 8×6 grid, fought under searchlights across mud, flooded craters and bunker ruins.
-You command **The Line** (blue-white) against **The Breach** (orange-red), an AI that hunts
-your weakest unit, falls back to trench cover when hurt, and pushes for the ridge. Win by
-routing every Breach unit, or by ending two consecutive player phases on the gold star.
-Lose if your whole squad falls or turn 15 ends. Three maps, one campaign, score carries.
+**Hold the bridge. Break the Breach.** Ironline is a turn-based tactics game on a
+10×7 battlefield split by a river: forests, hills, ruins and one narrow bridge with a
+gold star at its heart. You command **The Line** (blue) — Knight, Lancer, Archer, Medic
+and Pyromancer — against **The Breach** (red), an AI that hunts your weakest unit and
+fights for the crossing. Win by routing every Breach unit, or by ending four player
+phases on the bridge star. Lose if your whole squad falls or turn 15 ends. Three maps,
+one campaign, score carries.
+
+Every defender **counterattacks** at half damage when the attacker is inside its range
+band — the forecast panel shows the trade before you commit.
 
 ## How to play
 
 - Click a blue unit to select it. Blue dots are its move range (terrain costs apply);
-  the dashed red band is its attack range; red-ringed enemies can be attacked right now,
-  with a yellow sight-line drawn to each target.
-- Click a blue dot to move, then click a red-ringed enemy to attack. Clicking the unit
-  again after moving makes it wait. Each unit acts once per turn. The action bar under
-  the inspection panel offers Move / Attack / Wait / End Turn.
-- Shield pips on a tile show its cover: two = full cover (trench scrub), one = half
-  cover (ridge). The turn-order timeline at the top orders each phase by Speed.
+  red-ringed enemies can be attacked right now, with a yellow sight-line to each target
+  and a forecast of damage and counter-damage.
+- Click a blue dot to move, then click a red-ringed enemy to attack — or a green-crossed
+  ally to heal (Medic). Each unit acts once per turn.
 - **End Turn** (or press `E`) hands over to the Breach. `Esc` deselects.
-- Score = damage your units deal (after terrain and aura reductions) + 100 per kill.
+- Score = damage your units deal (including counterattacks and splash, after all
+  reductions) + 100 per kill.
 
 ## Units
 
 | Unit | Side | HP | Move | Range | Dmg | Speed | Trait |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Sentinel | Line | 40 | 3 | 1 | 12 | 5 | Adjacent Line allies take 5 less damage (min 1) |
-| Vanguard | Line | 30 | 4 | 1–2 | 10 | 7 | Spear strikes at distance 2 |
-| Marksman | Line | 25 | 3 | 2–3 | 9 | 6 | Crossbow band; cannot fire point-blank |
-| Bulwark | Line | 60 | 2 | 1 | 8 | 3 | On a ridge takes 2 less damage |
-| Skirmisher | Breach | 25 | 5 | 1 | 10 | 8 | After attacking without moving, may move 2 |
-| Ravager | Breach | 45 | 3 | 1 | 14 | 4 | +4 damage vs units on a ridge |
-| Stalker | Breach | 20 | 6 | 1–2 | 8 | 9 | First attack of the battle deals +6 |
-| Archer | Breach | 20 | 3 | 2–4 | 7 | 6 | Longbow band; walls block its sight |
+| Knight | Line | 44 | 3 | 1 | 12 | 5 | Aura: adjacent Line allies take 3 less damage (min 1) |
+| Lancer | Line | 30 | 5 | 1 | 10 | 8 | Charge: +4 damage after moving 3+ tiles |
+| Archer | Line | 24 | 3 | 2–3 | 9 | 6 | Longbow band; +2 damage from a hill |
+| Medic | Line | 26 | 4 | 1 | 4 | 7 | Heal: restore 14 HP to an ally within 2 tiles |
+| Pyromancer | Line | 24 | 3 | 1–2 | 8 | 6 | Splash: enemies beside the target take 4 |
+| Brute | Breach | 48 | 3 | 1 | 14 | 4 | +4 damage against units on a hill |
+| Stalker | Breach | 22 | 6 | 1 | 9 | 9 | First strike: first attack deals +6 |
+| Raider | Breach | 28 | 5 | 1 | 10 | 8 | After attacking without moving, may move 2 |
+| Hexer | Breach | 22 | 3 | 2–4 | 8 | 6 | Long hex band; ruins block its sight |
+| Marauder | Breach | 34 | 4 | 1 | 11 | 5 | +3 damage against wounded targets |
 
 ## Terrain
 
 | Terrain | Effect |
 | --- | --- |
-| Open mud | Move cost 1, no cover, no modifier |
-| Trench scrub | Full cover. Move cost 2; ranged damage against a unit in the trench −3 |
-| Flooded crater | Move cost 3; ranged damage across the crater −2 |
-| Ridge | Half cover. Climbing costs +1; ranged damage from the ridge +2; melee against a unit on the ridge −2 |
-| Bunker ruin | Impassable; blocks movement and ranged line of sight |
-| Objective (gold star) | End two consecutive player phases on it to win the map |
+| Plains / Road | Move cost 1, no cover |
+| Forest | Move cost 2; ranged damage against a unit in the forest −3 |
+| Hill | Enter cost 2; ranged damage from the hill +2; melee against a unit on the hill −2 |
+| River | Impassable — cross at the bridge |
+| Bridge / Star | Move cost 1; end four player phases on the star to win |
+| Ruins | Impassable; blocks movement and ranged line of sight |
 
 All damage reductions stack but a hit always deals at least 1.
 
 ## Campaign
 
-Map 1 *The Crossing* is 3v3. Map 2 *The Ford* adds the Bulwark and the Stalker (4v4).
-Map 3 *Last Stand* fields a second Skirmisher (4v5). Score accumulates across maps;
-retrying a map restores the score you entered it with.
+Map 1 *The Crossing* is 3v3. Map 2 *The Ford* fields the full squads (5v5) at the
+bridge. Map 3 *Last Stand* adds a second Stalker (5v6). Score accumulates across
+maps; retrying a map restores the score you entered it with.
 
 ## Running locally
 
